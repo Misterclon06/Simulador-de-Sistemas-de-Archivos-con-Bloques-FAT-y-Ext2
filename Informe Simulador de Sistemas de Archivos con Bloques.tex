@@ -1,0 +1,594 @@
+\documentclass{article}
+\usepackage{graphicx} % Required for inserting images
+\usepackage[utf8]{inputenc}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{tcolorbox}
+\tcbuselibrary{skins, breakable}
+\usepackage{amsmath}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+\title{Simulador de Sistemas de Archivos con Bloques}
+\author{Michelle Sayas y Jose Rodriguez}
+\date{April 2026}
+
+\begin{document}
+
+\maketitle
+
+\section{Introducción al tema}
+Los sistemas de archivos basados en bloques organizan el almacenamiento en unidades discretas llamadas bloques (también clústeres o trozos). Dos ejemplos representativos son FAT (File Allocation Table, usado en MS-DOS y primeras versiones de Windows) y Ext2 (Second Extended File System, común en distribuciones Linux). Ambos gestionan el espacio en disco mediante estructuras que rastrean qué bloques pertenecen a cada archivo, pero con enfoques muy distintos en cuanto a rendimiento, fragmentación y robustez.
+\\
+\\El disco se representa como un arreglo de bloques de tamaño fijo, donde se deben implementar mecanismos para la asignación, lectura y liberación de datos, controlando fenómenos como la fragmentación.
+
+\section{El problema fundamental:
+ cómo organizar datos en un disco}
+ 
+ Un disco duro, una memoria USB o una tarjeta SD son, a nivel físico, una larga secuencia de sectores (generalmente de 512 bytes o 4 KB). El problema es que guardar archivos directamente en sectores sería caótico:
+\begin{itemize}
+    \item ¿Cómo saber qué sectores pertenecen a qué archivo?
+    \item ¿Cómo evitar que dos archivos se solapen?
+    \item ¿Cómo encontrar rápidamente un archivo sin recorrer todo el disco?
+    \item ¿Cómo gestionar el espacio libre?
+\end{itemize}
+La solución histórica es dividir los sectores en unidades lógicas más manejables llamadas bloques (también clústeres en FAT). Un bloque suele agrupar varios sectores (por ejemplo, 8 sectores de 512 bytes = 1 bloque de 4 KB). Sobre esa capa de bloques se construye el sistema de archivos, que es el software (dentro del sistema operativo) que organiza, nombra, guarda y recupera archivos de forma eficiente.
+\\
+\\La idea central del enunciado original es entender como se asignan bloques, como se recorren para leer/escribir y como se liberan al eliminar archivos. Este proyecto hace eso sobre un disco virtual implementado en memoria.
+\\
+\\Ademas, el proyecto incluye una parte experimental para medir y exportar metricas en CSV, con varias corridas y varios tamanos de disco.
+
+\section{Técnicas Computacionales para su Solución}
+
+\subsection{Modelado del Disco}
+Para la simulación, el "disco" se define como una estructura de datos lineal (a nivel de software, lo tratamos como un simple arreglo de elementos contiguos):
+\begin{itemize}
+    \item \textbf{Bloque:} Es la unidad mínima de datos que un sistema operativo puede leer o escribir en un disco.
+    A diferencia de un bit o un byte (que son unidades de información), el bloque es una unidad física y lógica de organización.
+    \begin{itemize}
+        \item \textbf{Tamaño Fijo:} Todos los bloques en un sistema de archivos suelen tener el mismo tamaño (comúnmente 4 KB, aunque puede variar entre 512 bytes y 64 KB).
+        \item  \textbf{Abstracción:} El hardware del disco tiene "sectores", pero el sistema operativo agrupa esos sectores en "bloques" para que la gestión de archivos sea más eficiente y rápida.
+    \end{itemize}
+    \item \textbf{Arreglo de Bloques:} Es la forma en que representamos lógicamente el espacio de almacenamiento de un disco dentro de un programa o simulador.
+    En lugar de pensar en platos giratorios o memorias flash complejas, el software ve el disco como una fila interminable de casillas numeradas, donde cada casilla es un bloque de tamaño fijo.
+    \begin{itemize}
+        \item \textbf{Acceso Aleatorio:} Gracias a que es un arreglo, el sistema puede saltar directamente al bloque número 500 sin tener que leer los 499 anteriores.
+
+        \item \textbf{Unidad Atómica:} El sistema operativo no puede leer "medio bloque". Siempre lee o escribe la casilla completa del arreglo.
+
+        \item \textbf{Abstracción:} El arreglo "engaña" al usuario. Se ve una fila perfecta de bloques, pero físicamente en el disco real esos datos podrían estar en lugares muy distintos.
+    \end{itemize}
+    \item \textbf{Mapa de Bits / Lista Libre:} Son las dos estrategias principales para resolver una pregunta crítica: ¿Qué bloques del disco están vacíos y cuáles están ocupados?
+    \\
+    \\\textbf{El Mapa de Bits (Bitmap)} Es una estructura donde cada bloque del disco se representa con un solo bit (0 o 1).
+    \begin{itemize}
+        \item 0: El bloque está libre.
+        \item 1: El bloque está ocupado.
+    \end{itemize}
+    En el simulador funciona de manera que si en el disco se tienen 1024 bloques, el mapa de bits será un arreglo de 1024 bits. Cuando se quiera guardar un archivo de 3 bloques, el sistema busca en el mapa de bits los primeros tres "0" que encuentre. Al escribir el archivo, cambia esos "0" por "1".
+    \\
+    \\En un sistema de archivos real, siempre se necesita una estructura que diga que bloques estan libres.
+    \\
+    \\\textbf{Funciones clave:}
+    \begin{itemize}
+        \item \textbf{buscarLibre:} devuelve el primer bloque libre.
+        \item \textbf{reservar:} marca bloque como ocupado.
+        \item \textbf{liberar:} marca bloque como libre.
+        \item \textbf{estaOcupado:} consulta estado.
+    \end{itemize}
+    \\\textbf{Diseño importante}
+    \\Es la fuente de verdad de ocupacion. Esto hace consistente todo el simulador.
+    \\
+    \\\textbf{Lista Libre (Free List)} En este modelo, el sistema de archivos mantiene una lista enlazada de todos los bloques que no tienen datos.
+    \begin{itemize}
+        \item El sistema guarda un puntero al primer bloque libre.
+        \item Ese bloque libre contiene la dirección del siguiente bloque libre, y así sucesivamente.
+    \end{itemize}
+    Cuando se necesita un bloque, el sistema toma el primero de la lista (el que indica el puntero principal) y actualiza el puntero para que apunte al siguiente. Al borrar un archivo, los bloques que quedaron vacíos se "enganchan" de nuevo al inicio de la lista libre.
+\end{itemize}
+
+\subsection{Arquitectura 1: FAT (File Allocation Table)}
+Es un sistema de archivos sencillo y ampliamente compatible, creado por Microsoft en el año 1977, cuando Marc McDonald lo desarrolló para Standalone Disk (BASIC-80)  Sin embargo, su adopción masiva comenzó con QDOS (Quick and Dirty
+Operating System) en agosto de 1980, el sistema operativo que Microsoft adquiriría para convertirlo en MS-DO.
+\\
+Actúa como un "mapa de carreteras": cada bloque tiene una entrada que dice cuál es el siguiente bloque del archivo.
+
+\begin{table}[h]
+\centering
+\caption{Características del sistema de archivos FAT}
+\label{tab:fat_features}
+\begin{tabular}{p{3cm} p{10cm}}
+\toprule
+\textbf{Característica} & \textbf{Descripción} \\
+\midrule
+Estructura & Una tabla al inicio de la partición que actúa como índice de todos los clústeres. \\
+Asignación & Lista enlazada (cada clúster apunta al siguiente del archivo). \\
+Metadatos & Muy básicos: nombre (8.3 caracteres originalmente), tamaño, fecha/hora de modificación, atributos (solo lectura, oculto, sistema). Sin permisos de usuario ni propietario. \\
+Fragmentación & Propensa a fragmentarse con el uso, pues no busca bloques contiguos activamente. \\
+Journaling & No tiene. Un corte de energía mientras se escribe puede corromper la tabla y perder archivos. \\
+\bottomrule
+\end{tabular}
+\end{table}
+\subsection{Mecanismo de Funcionamiento:}
+\begin{itemize}
+    \item \textbf{Entrada de Directorio:} Almacena el nombre del archivo y el número del primer bloque.
+    \item \textbf{La Tabla FAT:} Es un arreglo donde el índice representa el número de bloque y el valor contenido es el puntero al siguiente bloque.
+    \item \textbf{Fin de Archivo (EOF):} Un valor especial (ej. -1) indica que no hay más bloques en la cadena.
+\end{itemize}
+\textbf{La organización en disco de un volumen FAT comprende:}
+\begin{itemize}
+    \item \textbf{Sectores Reservados:} Contienen el Boot Sector (sector lógico 0) con el BIOS Parameter Block (BPB), que especifica parámetros como número de sectores por cluster, número de FATs, etc.
+    \item \textbf{Región FAT:} Contiene tipicamente dos copias de la tabla para redundancia.
+    \item \textbf{Directorio Raíz:} En FAT12/FAT16 tiene tamaño fijo; en FAT32 reside en la región de datos.
+    \item \textbf{Región de Datos:} Contiene los clusters con contenido de archivos y directorios.
+\end{itemize}
+\subsection{Evolución}
+La evolución de FAT refleja la historia de la microinformática personal:
+
+\begin{table}[h]
+    \centering
+    \caption{Evolución y Comparativa de los Sistemas de Archivos FAT}
+    \vspace{2mm}
+    \begin{tabular}{@{}lccc p{5cm}@{}}
+        \toprule
+        \textbf{Versión} & \textbf{Año} & \textbf{Bits} & \textbf{Tamaño Máximo de Volumen} \\ \midrule
+        FAT12 & 1980 & 12 & 32 MB (256 MB con clusters de 64 KB) \\ \addlinespace
+        FAT16 & 1984 & 16 & 2 GB (4 GB con clusters de 64 KB) \\ \addlinespace
+        FAT32 & 1996 & 28 de 32 & 2 TB (16 TB con sectores de 4 KB) \\ \addlinespace
+        exFAT & 2006 & 64 & 128 PB (teórico) \\ \bottomrule
+    \end{tabular}
+\end{table}
+FAT fue diseñado originalmente para disquetes, donde la simplicidad primaba sobre la eficiencia.
+\\
+Como señala la literatura técnica, “fue un clon rápido y sucio de un sistema de archivos diseñado para
+microcomputadoras de 8 bits de los años 70”.
+
+\subsection{Operaciones:}
+
+\begin{itemize}
+    \item\textbf{Escritura:} Se buscan bloques libres en el mapa de bits y se actualizan los punteros en la tabla FAT.
+    \item\textbf{Lectura:} Se accede al primer bloque y se salta secuencialmente a través de la tabla hasta hallar el EOF.
+    \item\textbf{Fragmentación:} Tiende a sufrir de fragmentación externa considerable, ya que los bloques de un mismo archivo pueden quedar dispersos físicamente, aunque lógicamente estén unidos por la tabla.
+\end{itemize}
+
+\subsection{Directorio: Organización Jerárquica}
+
+FAT utiliza una estructura de tabla de directorios donde cada entrada tiene 32 bytes:
+
+\begin{table}[h]
+    \centering
+    \caption{Estructura de una Entrada de Directorio (Modelo FAT)}
+    \vspace{3mm}
+    \begin{tabularx}{\textwidth}{@{}l l X@{}}
+        \toprule
+        \textbf{Offset} & \textbf{Tamaño (Bytes)} & \textbf{Campo / Descripción} \\ \midrule
+        \texttt{0x00} & 8 & \textbf{Nombre:} Nombre del archivo en formato 8.3. \\ \addlinespace
+        \texttt{0x08} & 3 & \textbf{Extensión:} Extensión del archivo (ej. TXT, EXE). \\ \addlinespace
+        \texttt{0x0B} & 1 & \textbf{Atributos:} Solo lectura, oculto, sistema, etiqueta de volumen, directorio, archivo. \\ \addlinespace
+        \texttt{0x1A} & 2 & \textbf{Cluster inicial:} Dirección del primer bloque de datos en el arreglo (FAT12/16). \\ \addlinespace
+        \texttt{0x1C} & 4 & \textbf{Tamaño del archivo:} Tamaño real en bytes (permite saber cuándo detener la lectura dentro del último bloque). \\ \bottomrule
+    \end{tabularx}
+\end{table}
+
+El soporte de nombres largos (VFAT) implementa una solución ingeniosa pero controversial: almacena
+nombres largos en entradas adicionales con atributos especiales (Volume Label, System, Hidden, Read
+Only) que los sistemas DOS antiguos ignoran.
+
+\subsection{Ventajas}
+
+\begin{itemize}
+    \item \textbf{Universal:} Lectura/escritura nativa en Windows, macOS, Linux, cámaras, consolas, TVs, impresoras, etc.
+    \item \textbf{Sencillo de implementar:}Ideal para sistemas embebidos o firmware.
+    \item \textbf{Bajo overhead:} Poco consumo de recursos.
+\end{itemize}
+\subsection{Desventajas}
+\begin{itemize}
+    \item \textbf{Sin recuperación de fallos:} Fácil corrupción si se desconecta el dispositivo abruptamente.
+    \item \textbf{Sin permisos ni cuotas:} No sirve para entornos multiusuario seguros.
+    \item \textbf{Fragmentación:} Degrada el rendimiento con el tiempo (requiere desfragmentación manual).
+    \item \textbf{Límite de 4 GB por archivo (en FAT32):} Inviable para películas en HD o discos de máquinas virtuales.
+\end{itemize}
+En resumen, FAT es el sistema de archivos "estándar de facto" para intercambiar datos entre distintos sistemas operativos y dispositivos, sacrificando seguridad y rendimiento por simplicidad y compatibilidad universal.
+
+\subsection{Arquitectura 2: Ext2 (Estructura de Inodos)}
+ es un sistema de archivos nativo de Linux, creado en 1993 por Rémy Card como reemplazo del sistema de archivos
+extended (ext) que había sido introducido en abril de 1992 . Linux estaba en sus primeras etapas y utilizaba el sistema de archivos de Minix, que tenía severas limitaciones:
+\begin{itemize}
+    \item Tamaño máximo de partición: 64 MB
+    \item Longitud máxima de nombre de archivo: 14 caracteres
+\end{itemize}
+Ext2 fue diseñado incorporando ideas del Berkeley Fast File System (FFS) de BSD, con un enfoque en
+extensibilidad y rendimiento . Se convirtió en el primer sistema de archivos de “grado comercial” para
+Linux, estableciendo un estándar que perduraría por décadas. Fue el sistema de archivos por defecto en muchas distribuciones Linux durante años, hasta que llegaron Ext3 y Ext4.
+ 
+ \begin{table}[h]
+\centering
+\caption{Características del sistema de archivos Ext2}
+\begin{tabular}{p{3cm} p{10cm}}
+\toprule
+\textbf{Característica} & \textbf{Descripción} \\
+\midrule
+Inodo & Contiene metadatos + 12 punteros directos a bloques + punteros indirectos (simple, doble, triple) para archivos grandes. \\
+Metadatos & Completos: permisos (lectura/escritura/ejecución para usuario/grupo/otros), propietario, grupo, marcas de tiempo (acceso, modificación, cambio), contador de enlaces. \\
+Fragmentación & Baja gracias a los grupos de bloques y algoritmos de asignación contigua. \\
+Journaling & No tiene. Requiere \texttt{fsck} tras un apagón abrupto para verificar consistencia. \\ Máx. tamaño de archivo & Hasta 2 TB (con bloques de 4 KB). \\ Máx. tamaño de partición & Hasta 32 TB (teórico).\\
+\bottomrule
+\end{tabular}
+\end{table}
+\subsection{Estructura interna}
+\begin{tcolorbox}[colback=white, colframe=black, boxrule=0.5pt, sharp corners, title={Estructura de Ext2}]
+\begin{verbatim}
++----------------------+
+|  Superbloque         |  ← Información global (tamaño de bloque,etc)
++----------------------+
+| Grupo de bloques 0   |  ← Repite la estructura para cada grupo
+|  - Bitmap de bloques |  ← Bloques libres/ocupados en este grupo
+|  - Bitmap de inodos  |  ← Inodos libres/ocupados
+|  - Tabla de inodos   |  ← Arreglo de inodos
+|  - Bloques de datos  |  ← Bloques de datos reales
++----------------------+
+| Grupo de bloques 1   |
+|       ...            |
++----------------------+
+\end{verbatim}
+\end{tcolorbox}
+El superblock es crítico: contiene información como el número total de bloques, número de inodos,
+tamaño de bloque, etc. Dado que su corrupción puede hacer inaccesible todo el sistema de archivos,
+Ext2 mantiene copias de respaldo en grupos de bloques específicos .
+\subsection{Mecanismo de Funcionamiento:}
+\begin{itemize}
+    \item Va al directorio (que es un archivo especial con lista de nombres y números de inodo).
+    \item Obtiene el número de inodo del archivo.
+    \item Lee el inodo desde la tabla de inodos.
+    \item Sigue los punteros (directos e indirectos) para leer los bloques de datos.
+\end{itemize}
+
+\subsection{Operaciones:}
+
+\begin{itemize}
+    \item \textbf{Crear Archivo (Asignación)}
+    \begin{itemize}
+        \item \textbf{Proceso:} El sistema busca espacio disponible. En FAT, actualiza la tabla de enlaces. En Ext2, reserva un Inodo y asigna bloques a los punteros según el tamaño del archivo.
+        
+        \item \textbf{Criterio:} Se puede implementar First Fit (primer espacio encontrado) o Best Fit para optimizar el uso del disco.
+    \end{itemize}
+    \item \textbf{Leer Archivo (Navegación)}
+    \begin{itemize}
+        \item \textbf{FAT:} El simulador debe "saltar" de índice en índice dentro de la tabla FAT.
+        
+        \item \textbf{Ext2:} El simulador debe resolver la dirección lógica calculando si el bloque buscado está en un puntero directo o requiere desreferenciar un bloque indirecto.
+    \end{itemize}
+    \item \textbf{Eliminar Archivo (Liberación)}
+    \begin{itemize}
+        \item \textbf{Proceso:} No se borra el contenido físico inmediatamente. El simulador marca los bloques como "libres" en el mapa de bits y limpia las entradas en la tabla FAT o el Inodo.
+    \end{itemize}
+\end{itemize}
+\subsection{Directorio: Organización Jerárquica}
+
+Ext2 implementa directorios como archivos especiales que contienen una lista de entradas de tamaño
+variable:
+\begin{table}[h]
+    \centering
+    \caption{Campos de la Entrada de Directorio en Ext2}
+    \vspace{3mm}
+    \begin{tabular}{lcl}
+        \toprule
+        \textbf{Campo} & \textbf{Tamaño} & \textbf{Descripción} \\ \midrule
+        Número de Inodo & 4 bytes & Identificador único del archivo en el sistema. \\
+        Longitud de entrada & 2 bytes & Distancia hasta la siguiente entrada (alineación). \\
+        Longitud de nombre & 1 byte & Cantidad de caracteres del nombre. \\
+        Tipo de archivo & 1 byte & Indica si es archivo, directorio, enlace, etc. \\
+        Nombre & Variable & Nombre real del archivo (hasta 255 caracteres). \\ \bottomrule
+    \end{tabular}
+\end{table}
+El directorio raíz tiene un inodo fijo número 2, permitiendo al sistema de archivos encontrarlo durante
+el montaje . Los directorios “.” y “…” son entradas regulares creadas automáticamente en cada nuevo
+directorio.
+
+\subsection{Ventajas}
+
+\begin{itemize}
+    \item \textbf{Rendimiento superior a FAT:} Menor fragmentación, acceso más rápido a archivos grandes.
+
+    \item \textbf{Soporte para permisos y propietarios:} Fundamental para sistemas multiusuario como Unix/Linux.
+
+    \item \textbf{Enlaces simbólicos y duros:} Permite que un archivo tenga múltiples nombres.
+
+    \item \textbf{Recuperación ante fallos parciales:} Aunque no tiene journaling, las herramientas de chequeo (e2fsck) son muy robustas.
+
+    \item \textbf{Escalable:} Soporta particiones y archivos muy grandes para su época.
+\end{itemize}
+\subsection{Desventajas}
+\begin{itemize}
+    \item \textbf{Sin journaling:} Un apagón o reinicio abrupto puede dañar la consistencia. Al encender, el sistema debe ejecutar fsck que puede tardar minutos u horas en discos grandes.
+
+    \item \textbf{No es compatible con Windows (nativamente):} Necesitas controladores adicionales.
+
+    \item \textbf{Obsolescencia:} Hoy en día, Ext3 (igual que Ext2 pero con journaling) o Ext4 (aún más rápido y con mayores límites) son las opciones recomendadas. Ext2 solo se usa en casos especiales (pendrives Linux, sistemas embebidos sin necesidad de journaling).
+\end{itemize}
+Ext2 fue el sistema de archivos que trajo a Linux la madurez y el rendimiento de los Unix tradicionales (como UFS). Su diseño basado en inodos y grupos de bloques solucionó los problemas de fragmentación y metadatos limitados de FAT. Sin embargo, la falta de journaling lo dejó obsoleto para discos grandes y sistemas de escritorio, siendo sucedido por Ext3 (1999) y Ext4 (2008). Hoy se usa solo en contextos muy específicos donde la simplicidad y el bajo desgaste de la memoria flash importan más que la tolerancia a fallos.
+\subsection{Organización General de un Sistema de Archivos}
+Todo sistema de archivos basado en bloques organiza el dispositivo en cuatro regiones fundamentales:
+
+\begin{table}[h]
+    \centering
+    \caption{Estructura de Regiones en un Sistema de Archivos Simulado}
+    \vspace{3mm}
+    \begin{tabularx}{\textwidth}{@{}l l X@{}}
+        \toprule
+        \textbf{Región} & \textbf{Contenido} & \textbf{Propósito} \\ \midrule
+        \textbf{Sectores reservados} & Boot sector, BPB & Información de arranque y parámetros del sistema de archivos. \\ \addlinespace
+        
+        \textbf{Región FAT / Metadatos} & Tabla de asignación / Group descriptors & Mapeo de bloques libres/ocupados y cadena de bloques de archivos. \\ \addlinespace
+        
+        \textbf{Directorio raíz} & Entradas de directorio & Punto de entrada al sistema de archivos para localizar archivos iniciales. \\ \addlinespace
+        
+        \textbf{Región de datos} & Bloques de datos & Almacenamiento del contenido real de archivos y subdirectorios. \\ \bottomrule
+    \end{tabularx}
+\end{table}
+
+\subsection{Bloque y Cluster}
+El almacenamiento fisico se organiza en sectores (tipicamente 512 bytes), pero los sistemas de
+archivos trabajan con unidades mayores llamadas bloques (en Unix/Linux) o clusters (en FAT). Este
+agrupamiento responde a consideraciones de eficiencia: gestionar cada sector individualmente sería
+prohibitivo en términos de metadatos.
+\\
+\\\textbf{FAT32} implementa clusters como grupos continuos de sectores. El tamaño del cluster se define al
+formatear, creando un trade-off fundamental:
+\begin{itemize}
+    \item Clusters pequeños: menor desperdicio de espacio, pero más metadatos.
+    \item Clusters grandes: mayor desperdicio (fragmentación interna), pero menos metadatos.
+\end{itemize}
+\subsection{Relación entre Sector, Bloque y Cluster}
+\begin{tcolorbox}[colback=white, colframe=black, boxrule=0.5pt, sharp corners, title={Relación entre sectores y bloques/clústeres}]
+\begin{verbatim}
+DISCO FISICO
++-----------------------------------------------------------+
+|  Sector 0  |  Sector 1  |  Sector 2  | ... |  Sector N-1  |
+|  (512 B)   |  (512 B)   |  (512 B)   |     |   (512 B)    |
++-----------------------------------------------------------+
+                              |
+                              v
+            El sistema de archivos agrupa sectores          |
+                              v
++-----------------------------------------------------------+
+|                     Bloque / Cluster 0                    |
+|         (8 sectores x 512 B = 4096 B = 4 KB)              |
++-----------------------------------------------------------+
++-----------------------------------------------------------+
+|                     Bloque / Cluster 1                    |
+|                         (4 KB)                            |
++-----------------------------------------------------------+
++-----------------------------------------------------------+
+|                     Bloque / Cluster 2                    |
+|                         (4 KB)                            |
++-----------------------------------------------------------+
+                              .
+                              .
+                              .
+\end{verbatim}
+\end{tcolorbox}
+
+\section{Analisis y Resultados}
+Este informe analiza los resultados del simulador de sistemas de archivos implementado en C++ para dos modelos: FAT y Ext2 simplificado. El analisis se basa en:
+\begin{itemize}
+    \item La salida de ejecucion observada en consola.
+    \item Los archivos metricas\_corrida.csv y curva\_comportamiento.csv.
+    \item Contraste con documentacion tecnica y literatura de sistemas de archivos.
+\end{itemize}
+\textbf{Hallazgos principales:}
+\begin{itemize}
+    \item Ambos sistemas comparten la misma politica de asignacion de bloques libres (first-fit), lo que explica la similitud de varias metricas.
+    \item En tamanos pequenos (60, 90), la fragmentacion promedio de FAT y Ext2 es igual en este modelo experimental.
+    \item En tamanos mayores (120, 150), Ext2 muestra mayor fragmentacion promedio que FAT bajo la carga sintetica aplicada.
+    \item La utilizacion promedio de espacio resulta identica entre FAT y Ext2 en todas las corridas, lo cual es coherente con una politica de reserva comun y una carga de trabajo simetrica.
+\end{itemize}
+El objetivo es evaluar, en terminos comparativos, el comportamiento de FAT y Ext2 bajo operaciones de:
+\begin{itemize}
+    \item creacion de archivos.
+    \item escritura/lectura por bloques.
+    \item eliminacion de archivos.
+    \item fragmentacion inducida.
+    \item uso de espacio.
+\end{itemize}
+Este objetivo responde al enunciado original del proyecto, con enfasis en la dimension experimental (corridas repetidas, variacion de tamano de disco, estadistica descriptiva y exportacion de evidencia).
+
+\textbf{Como se ve en la implementacion:}
+\begin{itemize}
+    \item En bitmap.hpp, buscarLibre() recorre blocks desde el indice 0 hasta encontrar el primer false.
+    \item En simulador.hpp, asignarBloque() llama a bitmap.buscarLibre() y reserva ese bloque.
+    \item En fat.hpp, crearArchivo() pide bloques al disco usando disco.asignarBloque().
+    \item En ext2.hpp, toda la reserva de directos/indirectos usa asignarBloqueDisco(), que delega en disco.asignarBloque().
+\end{itemize}
+\textbf{Por lo tanto:}
+\begin{itemize}
+    \item FAT y Ext2 comparten la misma politica base de asignacion de espacio libre (first-fit).
+    \item No hay implementacion de best-fit ni worst-fit en el estado actual del proyecto.
+\end{itemize}
+\textbf{Implicacion para los resultados experimentales:}
+\begin{itemize}
+    \item Parte de la similitud entre metricas FAT y Ext2 se explica porque ambos usan el mismo criterio de seleccion de bloque libre.
+    \item Lo que cambia entre FAT y Ext2 en este simulador no es la politica de free-space, sino la estructura de metadatos para referenciar bloques.
+\end{itemize}
+\textbf{FAT}
+\begin{itemize}
+    \item Crear:
+    \begin{itemize}
+        \item Se reservan N bloques.
+        \item Se enlazan en tabla FAT.
+    \end{itemize}
+    \item Escribir: El contenido se trocea y se distribuye en los bloques enlazados.
+    \item Leer: Se sigue la cadena de bloques desde el primer bloque.
+    \item Eliminar:
+    \begin{itemize}
+        \item Se recorre la cadena liberando bloque por bloque.
+        \item Se marcan entradas FAT como libres.
+    \end{itemize}
+\end{itemize}
+\textbf{Ext2 simplificado}
+\begin{itemize}
+    \item Crear:
+    \begin{itemize}
+        \item Se llenan directos.
+        \item Si no alcanza: indirecto simple.
+        \item Si aun no alcanza: indirecto doble.
+    \end{itemize}
+    \item Escribir:
+    \begin{itemize}
+        \item Se resuelve lista de bloques de datos del inodo.
+        \item Se trocea contenido y se guarda por bloque.
+    \end{itemize}
+    \item Leer: Se recorre directos e indirecciones para obtener bloques de datos.
+    \item Eliminar: Se libera recursivamente contenido de directos e indirecciones.
+\end{itemize}
+
+\subsection{Metricas implementadas y como interpretarlas}
+
+\textbf{Utilizacion de espacio}
+\begin{itemize}
+    \item Definicion usada: Porcentaje de bloques ocupados respecto al total.
+    \item Interpretacion: Mas alto implica mayor ocupacion del disco en ese estado del experimento.
+\end{itemize}
+
+\textbf{Fragmentacion (metrica implementada)}
+\begin{itemize}
+    \item Definicion usada en el codigo: Porcentaje de transiciones entre bloques consecutivos del archivo que no son contiguas en id.
+    \item Formula conceptual: Saltos\_no\_contiguos / (numero\_de\_transiciones) * 100
+    \item Interpretacion:
+    \begin{itemize}
+        \item 0\%: cadena completamente contigua.
+        \item Mayor porcentaje: archivo mas disperso en disco.
+    \end{itemize}
+\end{itemize}
+\textbf{Desviacion estandar}
+Mide cuanto varian los resultados entre corridas.
+\begin{itemize}
+    \item \textbf{Interpretacion:} Baja desviacion: comportamiento estable.
+    \item \textbf{Alta desviacion:} comportamiento sensible al patron aleatorio.
+\end{itemize}
+ \textbf{Variables controladas}
+ \begin{itemize}
+     \item Semilla base pseudoaleatoria: 2026.
+     \item Corridas por tamano de disco: 10.
+     \item Tamanos evaluados: 60, 90, 120 y 150 bloques.
+    \item Carga sintetica: secuencia de creaciones, eliminaciones alternadas para inducir huecos, y archivo objetivo para medir fragmentacion.
+ \end{itemize}
+
+\textbf{Variables observadas}
+Para corrida se registran: 
+\begin{itemize}
+    \item frag\_fat: fragmentacion del archivo objetivo en FAT.
+    \item frag\_ext2: fragmentacion del archivo objetivo en Ext2.
+    \item uso\_fat: porcentaje de bloques ocupados al momento de medicion en FAT.
+    \item uso\_ext2: porcentaje de bloques ocupados al momento de medicion en Ext2.
+\end{itemize}
+\textbf{Metricas derivadas}
+Por tamano de disco se calcula:
+\begin{itemize}
+    \item promedio.
+    \item desviacion estandar.
+\end{itemize}
+de cada metrica anterior.
+
+\subsection{Resultados agregados (curva\_comportamiento\.csv)}
+Resumen por tamano de disco:
+\begin{itemize}
+    \item 60 bloques:
+    \begin{itemize}
+        \item FAT: frag 24.285714 +- 6.546537
+        \item Ext2: frag 24.285714 +- 6.546537
+        \item uso: 11.666667 +- 2.236068 (ambos)
+    \end{itemize}
+    \item 90 bloques:
+    \begin{itemize}
+        \item FAT: frag 18.000000 +- 4.000000
+        \item Ext2: frag 18.000000 +- 4.000000
+        \item uso: 10.555556 +- 2.395984 (ambos)
+    \end{itemize}
+    \item 120 bloques:
+    \begin{itemize}
+        \item FAT: frag 15.000000 +- 5.000000
+        \item Ext2: frag 19.285714 +- 4.573660
+        \item uso: 13.750000 +- 2.719528 (ambos)
+    \end{itemize}
+    \item 150 bloques:
+    \begin{itemize}
+        \item FAT: frag 11.764706 +- 4.556451
+        \item Ext2: frag 16.470588 +- 3.529412
+        \item uso: 15.533333 +- 2.045048 (ambos)
+    \end{itemize}
+\end{itemize}
+
+\textbf{Tendencias observadas}
+
+\begin{itemize}
+    \item Fragmentacion FAT decrece al aumentar tamano de disco: 24.29 -> 18.00 -> 15.00 -> 11.76   
+    \item Fragmentacion Ext2 tambien decrece, pero se mantiene por encima de FAT en tamanos altos: 24.29 -> 18.00 -> 19.29 -> 16.47
+    \item La utilizacion promedio aumenta con tamano de disco para la configuracion de carga utilizada: Aproximadamente 11.67 -> 10.56 -> 13.75 -> 15.53 (con leve valle en 90).
+    \item Varianza moderada: Desviaciones estandar entre ~3.5 y ~6.5 en fragmentacion, lo que indica sensibilidad media al patron pseudoaleatorio.
+\end{itemize}
+\subsection{Comparacion con fundamentos teoricos y literatura}
+
+\textbf{FAT: semantica de cadena de clusters}
+\\
+\\La documentacion tecnica de FAT describe exactamente el paradigma implementado aqui: cada entrada FAT apunta al siguiente cluster de la cadena del archivo, con marcas especiales para fin de cadena y estados reservados.
+\\
+\\\textbf{Ext2: inodos, punteros directos e indirecciones}
+\\
+\\La especificacion de Ext2 documenta la estructura clasica i\_block con 15 punteros (12 directos + 1 indirecto + 1 doble indirecto + 1 triple indirecto), asi como superblock, block groups y bitmaps.
+\\
+\\Nuestro proyecto implementa la parte esencial didactica de direcciones por niveles (directos, indirecto simple y doble).
+No implementa triple indirecto ni todas las estructuras de superblock/group descriptor completas.
+\\
+\\\textbf{ Fragmentacion y colocacion por grupos}
+\\
+\\La documentacion moderna de ext* (ext4, heredero estructural) explica que la politica de asignacion intenta mantener bloques cercanos (mismo block group) para reducir seeks y fragmentacion.
+\\
+\\Esto contextualiza una limitacion del simulador: al no modelar grupos de bloques ni politicas de localidad avanzada, los resultados reflejan principalmente first-fit global.
+\\
+\\\textbf{Metodologia de evaluacion: trazas y analisis semantico}
+\\
+\\Desde una perspectiva de investigacion, el trabajo de Prabhakaran et al. (USENIX) destaca que para explicar comportamiento de FS no basta una metrica agregada de tiempo; es clave correlacionar trafico de bloques y semantica interna.
+\\
+\\Nuestro simulador no traza I/O de bajo nivel real, pero si produce analitica estructurada por corrida (CSV), que es un paso correcto hacia metodologia reproducible.
+
+\subsection{Analisis estadistico complementario}
+\begin{itemize}
+    \item Lectura de desviacion estandar
+    \begin{itemize}
+        \item En 60 bloques, la dispersion de fragmentacion (std ~6.55) sugiere mayor sensibilidad a posicion inicial y huecos en un espacio pequeno.
+        \item En 150 bloques, la dispersion baja (FAT ~4.56, Ext2 ~3.53), indicando mayor estabilidad relativa con mas capacidad.
+    \end{itemize}
+    \item Diferencia FAT vs Ext2 por tamano
+    \\
+    \\Diferencia de fragmentacion promedio (Ext2 - FAT):
+    \begin{itemize}
+        \item 60: 0.00
+        \item 90: 0.00
+        \item 120: +4.285714
+        \item 150: +4.705882
+    \end{itemize}
+\end{itemize}
+En cargas pequenas/medias, el efecto de estructura es amortiguado por la politica de asignacion compartida.
+\\
+\\En cargas mayores del escenario actual, la estructura de indirecciones de Ext2 simplificado muestra costo de contiguedad de datos respecto a FAT.
+
+Nuestro simulador entrega una base academica robusta para comparar paradigmas FAT y Ext2 en un contexto controlado y reproducible. La evidencia obtenida permite concluir que:
+\begin{itemize}
+    \item La politica de asignacion first-fit domina fuertemente el comportamiento global de uso de espacio.
+    \item La estructura de metadatos (cadena FAT vs inodo con indirecciones) afecta la contiguedad observable en escenarios de mayor tamano y huecos inducidos.
+\end{itemize}
+
+La implementación de este simulador demuestra que mientras FAT destaca por su simplicidad y bajo consumo de recursos (ideal para dispositivos extraíbles), Ext2 ofrece una estructura más robusta y eficiente para sistemas de archivos de alto rendimiento, gracias a su indexación jerárquica que minimiza los tiempos de búsqueda en archivos de gran escala.
+
+\section{Referencias}
+\begin{itemize}
+    \item A. E. Brouwer. FAT filesystem notes. https://aeb.win.tue.nl/linux/fs/fat/fat-1.html https://aeb.win.tue.nl/linux/fs/fat/fat-2.html
+    \item Dave Poirier. The Second Extended File System: Internal Layout. https://www.nongnu.org/ext2-doc/ext2.html
+    \item Linux Kernel Documentation. ext4: High-Level Design (block groups y politica de asignacion). https://www.kernel.org/doc/html/latest/filesystems/ext4/overview.html
+    \item Prabhakaran, A. C. Arpaci-Dusseau, R. H. Arpaci-Dusseau. Analysis and Evolution of Journaling File Systems. USENIX. https://www.usenix.org/legacy/events/usenix05/tech/general/full\_papers/prabhakaran/prabhakaran\_html/main.html
+    \item M. K. McKusick et al. A Fast File System for UNIX. ACM TOCS, 1984. Referencia clasica citada por literatura de journaling y asignacion en grupos.
+
+\end{itemize}
+
+\end{document}
