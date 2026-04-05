@@ -1,0 +1,18 @@
+main_test
+main
+a.out
+
+*.o
+*.obj
+*.out
+
+# Archivos de resultados generados por el simulador
+metricas_corrida.csv
+curva_comportamiento.csv
+
+# Archivos temporales de editor/SO
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
